@@ -1,7 +1,7 @@
 name: tender-watch
 on:
   schedule:
-    - cron: '30 0 * * *'  # 08:30 Beijing daily
+    - cron: '30 0 * * *'
   workflow_dispatch:
 permissions:
   contents: write
@@ -17,30 +17,35 @@ jobs:
           i=0
           for kw in "%E6%99%BA%E8%83%BD%E4%BD%93%20%E5%AE%89%E5%85%A8" "%E6%99%BA%E8%83%BD%E4%BD%93%20%E6%95%B0%E6%8D%AE%E9%9B%86" "%E5%A4%A7%E6%A8%A1%E5%9E%8B%E5%AE%89%E5%85%A8%20%E8%AF%84%E6%B5%8B" "%E6%99%BA%E8%83%BD%E4%BD%93%20%E8%AF%84%E6%B5%8B"; do
             i=$((i+1))
-            for st in 1 2; do  # 1=公告 2=采购意向
-              curl -sf --max-time 40 -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)" \
-                "https://search.ccgp.gov.cn/bxsearch?searchtype=${st}&page_index=1&bidSort=0&pinMu=0&bidType=0&kw=${kw}&start_time=$(date -d '-7 days' +%Y%%3A%m%%3A%d)&end_time=$(date +%Y%%3A%m%%3A%d)&timeType=6" \
+            for st in 1 2; do
+              curl -sf --max-time 40 -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36" \
+                "https://search.ccgp.gov.cn/bxsearch?searchtype=${st}&page_index=1&bidSort=0&pinMu=0&bidType=0&kw=${kw}&timeType=6" \
                 -o "data/kw${i}_st${st}.html" || echo "FETCH_EMPTY kw${i}_st${st}" >> data/errors.log
-              sleep 5
+              sleep 8
             done
           done
           python3 - <<'PY'
           import glob, re, html, os
           lines = ["# ccgp tender watch (auto)", ""]
+          hits, blocked = 0, 0
           for f in sorted(glob.glob('data/kw*_st*.html')):
               raw = open(f, encoding='utf-8', errors='replace').read()
-              items = re.findall(r'<a[^>]+href="(http[^"]+)"[^>]*target="_blank"[^>]*>(.*?)</a>', raw)
-              n = 0
+              if '频繁访问' in raw or '403' in raw[:200]:
+                  blocked += 1; continue
+              items = re.findall(r'<a[^>]+href="(http[^"]+ccgp[^"]+)"[^>]*>(.*?)</a>', raw)
               for url, title in items:
                   t = html.unescape(re.sub('<[^>]+>', '', title)).strip()
-                  if t and ('智能' in t or '数据集' in t or '大模型' in t or '安全' in t):
-                      lines.append(f"- [{t}]({url})"); n += 1
-              if n: lines.append(f"_(source: {os.path.basename(f)}, {n} hits)_"); lines.append("")
+                  if t and len(t) > 8:
+                      lines.append(f"- [{t}]({url})"); hits += 1
+          lines.append("")
+          lines.append(f"**status: hits={hits}, blocked={blocked}/8**")
+          if hits == 0:
+              lines.append("NOTE: ccgp anti-bot blocks datacenter IPs; primary monitor = daily web_search sweep (playbook in workspace). This job kept as long-range probe.")
           open('data/summary.md','w',encoding='utf-8').write("\n".join(lines))
-          print(f"summary hits: {len([l for l in lines if l.startswith('- ')])}")
+          print(f"hits={hits} blocked={blocked}")
           PY
           test -s data/summary.md || { echo "ASSERT FAIL: summary empty"; exit 1; }
           git config user.name "correctover-bot"
           git config user.email "234114134@coze.email"
           git add data
-          if git diff --cached --quiet; then echo "no changes"; else git commit -m "tender watch $(date -u +%F)" && git push; fi
+          if git diff --cached --quiet; then echo "no changes"; else git commit -m "tender watch $(date -u +%F) (honest status)" && git push; fi
